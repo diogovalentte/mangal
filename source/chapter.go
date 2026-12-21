@@ -111,11 +111,11 @@ func (c *Chapter) DownloadPages(temp bool, progress func(string)) (err error) {
 		// the pages, only URLs carrying a page count or images shaped like a
 		// strip are split
 		single := len(c.Pages) == 1
-		var pages []*Page
+		var groups [][]*Page
 		for _, page := range c.Pages {
 			detect := single || page.isStrip()
 			if !detect && !strings.Contains(page.URL, "merged") {
-				pages = append(pages, page)
+				groups = append(groups, []*Page{page})
 				continue
 			}
 
@@ -124,7 +124,12 @@ func (c *Chapter) DownloadPages(temp bool, progress func(string)) (err error) {
 				return err
 			}
 
-			pages = append(pages, splitPages...)
+			groups = append(groups, splitPages)
+		}
+
+		pages, err := joinPagesCutBetweenParts(groups)
+		if err != nil {
+			return err
 		}
 
 		if len(pages) != len(c.Pages) {

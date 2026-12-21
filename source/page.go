@@ -415,3 +415,101 @@ func pagesFromURL(u string) (int, error) {
 
 	return last - first + 1, nil
 }
+
+// joinPagesCutBetweenParts flattens the pages split from each image of a
+// chapter. Some sources cut a chapter in parts (Chapter_part1.jpg,
+// Chapter_part2.jpg) without minding the pages, so the last piece of a part
+// and the first piece of the next one are the same page; when both are short
+// and add up to a page height, they are stacked back into one page.
+func joinPagesCutBetweenParts(groups [][]*Page) ([]*Page, error) {
+	pageHeight := commonPageHeight(groups)
+
+	var pages []*Page
+	for i, group := range groups {
+		if i > 0 && pageHeight > 0 && len(group) > 1 && len(groups[i-1]) > 1 && len(pages) > 0 {
+			last := pages[len(pages)-1]
+			joined, ok, err := joinCutPage(last, group[0], pageHeight)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				log.Infof("Page #%d: joined the page cut between two images", last.Index)
+				pages[len(pages)-1] = joined
+				group = group[1:]
+			}
+		}
+		pages = append(pages, group...)
+	}
+
+	return pages, nil
+}
+
+// commonPageHeight is the most frequent height among the pages split from
+// strips, or 0 when no image was split.
+func commonPageHeight(groups [][]*Page) int {
+	counts := map[int]int{}
+	best := 0
+	for _, group := range groups {
+		if len(group) < 2 {
+			continue
+		}
+		for _, p := range group {
+			_, h, ok := pageSize(p)
+			if !ok {
+				continue
+			}
+			counts[h]++
+			if counts[h] > counts[best] || (counts[h] == counts[best] && h > best) {
+				best = h
+			}
+		}
+	}
+	return best
+}
+
+// joinCutPage stacks top over bottom when both are shorter than pageHeight,
+// share the width and add up to pageHeight.
+func joinCutPage(top, bottom *Page, pageHeight int) (*Page, bool, error) {
+	topW, topH, ok1 := pageSize(top)
+	bottomW, bottomH, ok2 := pageSize(bottom)
+	if !ok1 || !ok2 || topW != bottomW || topH >= pageHeight || bottomH >= pageHeight {
+		return nil, false, nil
+	}
+	tol := pageHeight / 100
+	if tol < 4 {
+		tol = 4
+	}
+	if diff := topH + bottomH - pageHeight; diff < -tol || diff > tol {
+		return nil, false, nil
+	}
+
+	topImg, format, err := image.Decode(bytes.NewReader(top.Contents.Bytes()))
+	if err != nil {
+		return nil, false, err
+	}
+	bottomImg, _, err := image.Decode(bytes.NewReader(bottom.Contents.Bytes()))
+	if err != nil {
+		return nil, false, err
+	}
+
+	img := image.NewRGBA(image.Rect(0, 0, topW, topH+bottomH))
+	draw.Draw(img, image.Rect(0, 0, topW, topH), topImg, topImg.Bounds().Min, draw.Src)
+	draw.Draw(img, image.Rect(0, topH, topW, topH+bottomH), bottomImg, bottomImg.Bounds().Min, draw.Src)
+
+	joined, err := top.splitAt(img, format, []int{0, topH + bottomH})
+	if err != nil {
+		return nil, false, err
+	}
+	return joined[0], true, nil
+}
+
+func pageSize(p *Page) (width, height int, ok bool) {
+	if p.Contents == nil {
+		return 0, 0, false
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(p.Contents.Bytes()))
+	if err != nil {
+		return 0, 0, false
+	}
+	return cfg.Width, cfg.Height, true
+}

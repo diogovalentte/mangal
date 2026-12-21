@@ -239,3 +239,57 @@ func TestChapter_DownloadPagesSplitsStripsWithoutPageCount(t *testing.T) {
 		}
 	}
 }
+
+// stripParts encodes a strip of n pages cut into JPEGs at the given rows,
+// like a source that splits a chapter in parts without minding the pages.
+func stripParts(t *testing.T, n, w, h int, cuts ...int) [][]byte {
+	img, err := jpeg.Decode(mergedStrip(t, n, w, h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounds := append(append([]int{0}, cuts...), n*h)
+	var parts [][]byte
+	for i := 0; i+1 < len(bounds); i++ {
+		sub := img.(interface {
+			SubImage(image.Rectangle) image.Image
+		}).SubImage(image.Rect(0, bounds[i], w, bounds[i+1]))
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, sub, &jpeg.Options{Quality: 90}); err != nil {
+			t.Fatal(err)
+		}
+		parts = append(parts, buf.Bytes())
+	}
+	return parts
+}
+
+func TestChapter_DownloadPagesJoinsPageCutBetweenParts(t *testing.T) {
+	const w, h = 400, 580
+	// like KLManga's Chapter_part1.jpg / Chapter_part2.jpg: the cut falls
+	// 80px into the fifth page
+	parts := stripParts(t, 8, w, h, 4*h+80)
+	images := map[string][]byte{"/Chapter_part1.jpg": parts[0], "/Chapter_part2.jpg": parts[1]}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		_, _ = rw.Write(images[r.URL.Path])
+	}))
+	defer srv.Close()
+
+	chapter := &Chapter{Manga: &Manga{Source: &klmangaSource{}}}
+	for i, path := range []string{"/Chapter_part1.jpg", "/Chapter_part2.jpg"} {
+		chapter.Pages = append(chapter.Pages, &Page{URL: srv.URL + path, Index: uint16(i + 1), Chapter: chapter})
+	}
+
+	if err := chapter.DownloadPages(true, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pageHeights(t, chapter.Pages); len(got) != 8 {
+		t.Fatalf("got %d pages %v, want 8 of %dpx", len(got), got, h)
+	}
+	for i, ph := range pageHeights(t, chapter.Pages) {
+		if ph != h {
+			t.Errorf("page %d is %dpx, want %dpx", i+1, ph, h)
+		}
+		if chapter.Pages[i].Index != uint16(i+1) {
+			t.Errorf("page %d has index %d", i+1, chapter.Pages[i].Index)
+		}
+	}
+}
