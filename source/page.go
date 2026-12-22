@@ -513,3 +513,118 @@ func pageSize(p *Page) (width, height int, ok bool) {
 	}
 	return cfg.Width, cfg.Height, true
 }
+
+// splitChapterStrips splits a chapter whose images are strips of the same
+// width, sent in parts by size, finding the page height once for the whole
+// chapter: a part holding few pages is not enough on its own. A page cut
+// between two parts is stacked back. ok is false when the images are not
+// such strips or no page height fits, so they can be split one by one.
+func splitChapterStrips(pages []*Page) (split []*Page, ok bool, err error) {
+	if len(pages) < 2 {
+		return nil, false, nil
+	}
+	width, anyStrip := 0, false
+	for _, p := range pages {
+		w, _, sized := pageSize(p)
+		if !sized || (width != 0 && w != width) {
+			return nil, false, nil
+		}
+		if _, countErr := pagesFromURL(p.URL); countErr == nil {
+			return nil, false, nil
+		}
+		width = w
+		anyStrip = anyStrip || p.isStrip()
+	}
+	if !anyStrip {
+		return nil, false, nil
+	}
+
+	imgs := make([]image.Image, len(pages))
+	allPNG := true
+	for i, p := range pages {
+		img, format, err := image.Decode(bytes.NewReader(p.Contents.Bytes()))
+		if err != nil {
+			return nil, false, err
+		}
+		imgs[i] = img
+		allPNG = allPNG && format == "png"
+	}
+
+	// starts[i] is the row of the whole strip where part i begins
+	starts := make([]int, len(imgs)+1)
+	for i, img := range imgs {
+		starts[i+1] = starts[i] + img.Bounds().Dy()
+	}
+
+	// parts cut by size still add up to whole pages; a chapter that does
+	// not, like strips followed by pages of another size, is split one by
+	// one
+	r := splitter.DetectParts(imgs)
+	if !r.Reliable || r.Offset != 0 || !wholePages(starts[len(imgs)], r.PageHeight) {
+		log.Warnf("Chapter strips: no page height fits the %d images as a whole, splitting them one by one", len(pages))
+		return nil, false, nil
+	}
+	log.Infof("Chapter strips: detected page height %dpx, splitting %d images into %d pages", r.PageHeight, len(pages), len(r.Cuts)-1)
+
+	for i := 0; i+1 < len(r.Cuts); i++ {
+		top, bottom := r.Cuts[i], r.Cuts[i+1]
+		out := image.NewRGBA(image.Rect(0, 0, width, bottom-top))
+		for j, img := range imgs {
+			from, to := maxInt(top, starts[j]), minInt(bottom, starts[j+1])
+			if from >= to {
+				continue
+			}
+			b := img.Bounds()
+			draw.Draw(out, image.Rect(0, from-top, width, to-top), img, image.Pt(b.Min.X, b.Min.Y+from-starts[j]), draw.Src)
+		}
+
+		var buf bytes.Buffer
+		ext := ".jpg"
+		if allPNG {
+			ext = ".png"
+			err = png.Encode(&buf, out)
+		} else {
+			err = jpeg.Encode(&buf, out, &jpeg.Options{Quality: 95})
+		}
+		if err != nil {
+			return nil, false, err
+		}
+
+		first := pages[0]
+		split = append(split, &Page{
+			Index:     uint16(i + 1),
+			URL:       first.URL,
+			Chapter:   first.Chapter,
+			Contents:  &buf,
+			Size:      uint64(buf.Len()),
+			Extension: ext,
+		})
+	}
+
+	return split, true, nil
+}
+
+// wholePages tells whether height closes in pages of pageHeight, give or
+// take 2px in all: a near height drifts a little on every page, so it only
+// closes after many pages by chance.
+func wholePages(height, pageHeight int) bool {
+	if pageHeight <= 0 {
+		return false
+	}
+	rem := height % pageHeight
+	return minInt(rem, pageHeight-rem) <= 2
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

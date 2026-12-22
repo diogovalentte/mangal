@@ -90,6 +90,32 @@ func TestDetect(t *testing.T) {
 	}
 }
 
+func TestDetectPartsMatchesWholeStrip(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	var pages []*image.Gray
+	for i := 0; i < 8; i++ {
+		pages = append(pages, page(rng, 800, 1150))
+	}
+	whole := strip(pages, 0)
+	// parts cut mid-page, like a source splitting a chapter by size
+	var parts []image.Image
+	bounds := []int{0, 3*1150 + 400, 6*1150 + 90, 8 * 1150}
+	for i := 0; i+1 < len(bounds); i++ {
+		parts = append(parts, whole.SubImage(image.Rect(0, bounds[i], 800, bounds[i+1])))
+	}
+
+	want := Detect(whole)
+	got := DetectParts(parts)
+	if got.PageHeight != want.PageHeight || got.Reliable != want.Reliable || len(got.Cuts) != len(want.Cuts) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for i := range want.Cuts {
+		if got.Cuts[i] != want.Cuts[i] {
+			t.Fatalf("cut %d at %d, want %d", i, got.Cuts[i], want.Cuts[i])
+		}
+	}
+}
+
 func TestDetectSinglePage(t *testing.T) {
 	r := Detect(page(rand.New(rand.NewSource(1)), 800, 1150))
 	if r.Reliable || len(r.Cuts) != 2 {

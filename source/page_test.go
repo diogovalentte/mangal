@@ -11,10 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/spf13/viper"
+	_ "golang.org/x/image/webp"
 
 	"github.com/metafates/mangal/key"
 )
@@ -291,5 +293,71 @@ func TestChapter_DownloadPagesJoinsPageCutBetweenParts(t *testing.T) {
 		if chapter.Pages[i].Index != uint16(i+1) {
 			t.Errorf("page %d has index %d", i+1, chapter.Pages[i].Index)
 		}
+	}
+}
+
+func TestChapter_DownloadPagesDetectsPageHeightOnWholeChapter(t *testing.T) {
+	const w, h = 400, 580
+	// the second part holds the end of a page plus one page: too short to
+	// find the page height on its own
+	parts := stripParts(t, 6, w, h, 4*h+80)
+	images := map[string][]byte{"/Chapter_part0001.webp": parts[0], "/Chapter_part0002.webp": parts[1]}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		_, _ = rw.Write(images[r.URL.Path])
+	}))
+	defer srv.Close()
+
+	chapter := &Chapter{Manga: &Manga{Source: &klmangaSource{}}}
+	for i, path := range []string{"/Chapter_part0001.webp", "/Chapter_part0002.webp"} {
+		chapter.Pages = append(chapter.Pages, &Page{URL: srv.URL + path, Index: uint16(i + 1), Chapter: chapter})
+	}
+
+	if err := chapter.DownloadPages(true, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	got := pageHeights(t, chapter.Pages)
+	if len(got) != 6 {
+		t.Fatalf("got %d pages %v, want 6 of %dpx", len(got), got, h)
+	}
+	for i, ph := range got {
+		if ph != h {
+			t.Errorf("page %d is %dpx, want %dpx", i+1, ph, h)
+		}
+		if chapter.Pages[i].Index != uint16(i+1) {
+			t.Errorf("page %d has index %d", i+1, chapter.Pages[i].Index)
+		}
+	}
+}
+
+// TestChapter_DownloadPagesRealParts splits a real chapter sent in parts;
+// point MANGAL_SPLIT_REAL_PARTS at the part images, separated by commas, and
+// MANGAL_SPLIT_REAL_PAGES at the expected page count.
+func TestChapter_DownloadPagesRealParts(t *testing.T) {
+	list := os.Getenv("MANGAL_SPLIT_REAL_PARTS")
+	if list == "" {
+		t.Skip("MANGAL_SPLIT_REAL_PARTS not set")
+	}
+	files := strings.Split(list, ",")
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		i, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/"))
+		raw, err := os.ReadFile(files[i])
+		if err != nil {
+			rw.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = rw.Write(raw)
+	}))
+	defer srv.Close()
+
+	chapter := &Chapter{Manga: &Manga{Source: &klmangaSource{}}}
+	for i := range files {
+		chapter.Pages = append(chapter.Pages, &Page{URL: srv.URL + "/" + strconv.Itoa(i), Index: uint16(i + 1), Chapter: chapter})
+	}
+	if err := chapter.DownloadPages(true, func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d pages: %v", len(chapter.Pages), pageHeights(t, chapter.Pages))
+	if want := os.Getenv("MANGAL_SPLIT_REAL_PAGES"); want != "" && want != strconv.Itoa(len(chapter.Pages)) {
+		t.Fatalf("got %d pages, want %s", len(chapter.Pages), want)
 	}
 }

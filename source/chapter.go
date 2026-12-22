@@ -107,29 +107,17 @@ func (c *Chapter) DownloadPages(temp bool, progress func(string)) (err error) {
 	}
 
 	if name := c.Manga.Source.Name(); name == "KLManga" || name == "JManga" {
-		// a single image is the whole chapter merged; when the source lists
-		// the pages, only URLs carrying a page count or images shaped like a
-		// strip are split
-		single := len(c.Pages) == 1
-		var groups [][]*Page
-		for _, page := range c.Pages {
-			detect := single || page.isStrip()
-			if !detect && !strings.Contains(page.URL, "merged") {
-				groups = append(groups, []*Page{page})
-				continue
-			}
-
-			splitPages, err := page.SplitMergedPage(detect)
+		// a chapter sent as strips is split as a whole; otherwise each
+		// image is split on its own
+		pages, ok, err := splitChapterStrips(c.Pages)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			pages, err = c.splitPagesOneByOne()
 			if err != nil {
 				return err
 			}
-
-			groups = append(groups, splitPages)
-		}
-
-		pages, err := joinPagesCutBetweenParts(groups)
-		if err != nil {
-			return err
 		}
 
 		if len(pages) != len(c.Pages) {
@@ -145,6 +133,30 @@ func (c *Chapter) DownloadPages(temp bool, progress func(string)) (err error) {
 
 	c.isDownloaded = mo.Some(!temp)
 	return
+}
+
+// splitPagesOneByOne splits each image of the chapter on its own: a single
+// image is the whole chapter merged; when the source lists the pages, only
+// URLs carrying a page count or images shaped like a strip are split.
+func (c *Chapter) splitPagesOneByOne() ([]*Page, error) {
+	single := len(c.Pages) == 1
+	var groups [][]*Page
+	for _, page := range c.Pages {
+		detect := single || page.isStrip()
+		if !detect && !strings.Contains(page.URL, "merged") {
+			groups = append(groups, []*Page{page})
+			continue
+		}
+
+		splitPages, err := page.SplitMergedPage(detect)
+		if err != nil {
+			return nil, err
+		}
+
+		groups = append(groups, splitPages)
+	}
+
+	return joinPagesCutBetweenParts(groups)
 }
 
 // formattedName of the chapter according to the template in the config.

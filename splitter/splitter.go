@@ -34,8 +34,19 @@ type Result struct {
 // also create jumps, but only the right height hits a seam on every page, so
 // it wins on average.
 func Detect(img image.Image) Result {
-	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	s := seamSignal(img)
+	return DetectParts([]image.Image{img})
+}
+
+// DetectParts is Detect for a strip sent as several images of the same width
+// stacked in order, like a chapter cut in parts by size. The page height is
+// found once for the whole strip and the cuts are rows of the whole strip,
+// so a page may span two parts.
+func DetectParts(parts []image.Image) Result {
+	w, h := parts[0].Bounds().Dx(), 0
+	for _, p := range parts {
+		h += p.Bounds().Dy()
+	}
+	s := seamSignal(parts...)
 
 	tol := func(H int) float64 { return math.Max(4, float64(H)*0.01) }
 	exact := func(H int) bool {
@@ -91,6 +102,19 @@ func Detect(img image.Image) Result {
 	}
 	if len(heights) == 0 {
 		return Result{Cuts: []int{0, h}}
+	}
+
+	// a grid from the top that closes the strip in whole pages and lands on a
+	// seam at every page boundary is the answer, even when flat margins give
+	// other heights a better best phase; with several, the most pages wins,
+	// since a multiple of the page height hits only some of the seams
+	if H, ok := seamGrid(s, w, h); ok {
+		cuts := []int{0}
+		for y := H; y < h-2; y += H {
+			cuts = append(cuts, y)
+		}
+		cuts = append(cuts, h)
+		return Result{PageHeight: H, Score: 0, Reliable: true, Cuts: mergeSmallPieces(cuts, h)}
 	}
 
 	best := maxFloat(scores)
@@ -157,8 +181,8 @@ func Detect(img image.Image) Result {
 // seamSignal returns, per row, 0..1 for how much it looks like a seam: a
 // capped jump from the previous row, or 1 for a flat row. The cap keeps a
 // single panel border from outweighing many seams.
-func seamSignal(img image.Image) []float64 {
-	diff, flat := rowStats(img)
+func seamSignal(parts ...image.Image) []float64 {
+	diff, flat := rowStats(parts...)
 	base := median(diff) + 1
 	s := make([]float64, len(diff))
 	for y := range s {
@@ -170,30 +194,33 @@ func seamSignal(img image.Image) []float64 {
 	return s
 }
 
-// rowStats returns, per row, the mean absolute jump from the previous row and
-// whether the row is flat (low standard deviation).
-func rowStats(img image.Image) (diff []float64, flat []bool) {
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
+// rowStats returns, per row of the parts stacked in order, the mean absolute
+// jump from the previous row and whether the row is flat (low standard
+// deviation).
+func rowStats(parts ...image.Image) (diff []float64, flat []bool) {
+	w := parts[0].Bounds().Dx()
 	prev := make([]float64, w)
 	cur := make([]float64, w)
-	diff = make([]float64, h)
-	flat = make([]bool, h)
-	for y := 0; y < h; y++ {
-		grayRow(img, b.Min.Y+y, cur)
-		sum, sumSq, jump := 0.0, 0.0, 0.0
-		for x, v := range cur {
-			sum += v
-			sumSq += v * v
-			if y > 0 {
-				jump += math.Abs(v - prev[x])
+	y := 0
+	for _, img := range parts {
+		b := img.Bounds()
+		for row := b.Min.Y; row < b.Max.Y; row++ {
+			grayRow(img, row, cur)
+			sum, sumSq, jump := 0.0, 0.0, 0.0
+			for x, v := range cur {
+				sum += v
+				sumSq += v * v
+				if y > 0 {
+					jump += math.Abs(v - prev[x])
+				}
 			}
+			mean := sum / float64(w)
+			variance := sumSq/float64(w) - mean*mean
+			flat = append(flat, math.Sqrt(math.Max(variance, 0)) < 6)
+			diff = append(diff, jump/float64(w))
+			prev, cur = cur, prev
+			y++
 		}
-		mean := sum / float64(w)
-		variance := sumSq/float64(w) - mean*mean
-		flat[y] = math.Sqrt(math.Max(variance, 0)) < 6
-		diff[y] = jump / float64(w)
-		prev, cur = cur, prev
 	}
 	return diff, flat
 }
@@ -296,4 +323,50 @@ func minU32(a, b uint32) uint32 {
 		return a
 	}
 	return b
+}
+
+// seamGrid finds the smallest page height whose grid from the top closes the
+// strip in whole pages, give or take 2px in all, and hits a seam at each of
+// at least two inner page boundaries. Only a few heights close the strip, so
+// a grid hitting every boundary by chance is unlikely.
+func seamGrid(s []float64, w, h int) (int, bool) {
+	for H := w; H <= 2*w; H++ {
+		n := int(math.Round(float64(h) / float64(H)))
+		if n < 3 || absInt(n*H-h) > 2 {
+			continue
+		}
+		hit := true
+		for k := 1; k < n && hit; k++ {
+			hit = isSeam(s, k*H)
+		}
+		if hit {
+			return H, true
+		}
+	}
+	return 0, false
+}
+
+func absInt(a int) int {
+	if a < 0 {
+		return -a
+	}
+	return a
+}
+
+// isSeam tells whether row y looks like a page boundary: a strong jump or flat
+// row, or, when the art runs to the page edge, a clear jump standing above the
+// two rows on each side.
+func isSeam(s []float64, y int) bool {
+	if s[y] >= 0.5 {
+		return true
+	}
+	if s[y] < 0.25 {
+		return false
+	}
+	for d := 1; d <= 2; d++ {
+		if (y-d >= 0 && s[y-d] >= s[y]) || (y+d < len(s) && s[y+d] >= s[y]) {
+			return false
+		}
+	}
+	return true
 }
