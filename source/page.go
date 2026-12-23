@@ -251,7 +251,7 @@ func (p *Page) SplitMergedPage(detect bool) ([]*Page, error) {
 		return []*Page{p}, nil
 	}
 
-	img, format, err := image.Decode(bytes.NewReader(p.Contents.Bytes()))
+	img, format, err := decodeImage(p.Contents.Bytes())
 	if err != nil {
 		return nil, err
 	}
@@ -483,11 +483,11 @@ func joinCutPage(top, bottom *Page, pageHeight int) (*Page, bool, error) {
 		return nil, false, nil
 	}
 
-	topImg, format, err := image.Decode(bytes.NewReader(top.Contents.Bytes()))
+	topImg, format, err := decodeImage(top.Contents.Bytes())
 	if err != nil {
 		return nil, false, err
 	}
-	bottomImg, _, err := image.Decode(bytes.NewReader(bottom.Contents.Bytes()))
+	bottomImg, _, err := decodeImage(bottom.Contents.Bytes())
 	if err != nil {
 		return nil, false, err
 	}
@@ -542,7 +542,7 @@ func splitChapterStrips(pages []*Page) (split []*Page, ok bool, err error) {
 	imgs := make([]image.Image, len(pages))
 	allPNG := true
 	for i, p := range pages {
-		img, format, err := image.Decode(bytes.NewReader(p.Contents.Bytes()))
+		img, format, err := decodeImage(p.Contents.Bytes())
 		if err != nil {
 			return nil, false, err
 		}
