@@ -136,6 +136,18 @@ func TestNotAnImage(t *testing.T) {
 	}
 }
 
+func TestNotAnImage_ZeroedFile(t *testing.T) {
+	if err := notAnImage(make([]byte, 4096)); err == nil {
+		t.Error("a file full of zeros was accepted")
+	}
+	// ICO and AVIF start with zeros but are images
+	for name, header := range map[string]string{"ico": "\x00\x00\x01\x00\x01\x00", "avif": "\x00\x00\x00\x1cftypavif"} {
+		if err := notAnImage(append([]byte(header), make([]byte, 4096)...)); err != nil {
+			t.Errorf("%s was rejected: %s", name, err)
+		}
+	}
+}
+
 func TestPage_DownloadRetriesTransientErrors(t *testing.T) {
 	defer func(d []time.Duration) { pageRetryDelays = d }(pageRetryDelays)
 	pageRetryDelays = []time.Duration{0, 0, 0}

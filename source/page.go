@@ -379,8 +379,14 @@ func extensionFromContents(contents []byte) string {
 }
 
 // notAnImage rejects contents that are text, like an error message or an HTML
-// page served with status 200. Unknown binary formats are let through.
+// page served with status 200, and files that start with a block of zeros,
+// broken on the server. Unknown binary formats are let through.
 func notAnImage(contents []byte) error {
+	header := contents[:util.Min(len(contents), 512)]
+	if len(header) > 0 && len(bytes.Trim(header, "\x00")) == 0 {
+		return errors.New("not an image, the file is filled with zeros")
+	}
+
 	contentType := http.DetectContentType(contents)
 	if !strings.HasPrefix(contentType, "text/") {
 		return nil
